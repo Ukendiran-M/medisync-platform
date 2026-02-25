@@ -1,0 +1,177 @@
+# GraphQL Schema for MediSync AI & ClinicaNote Platform
+# Used with @nestjs/graphql (Code-First or Schema-First approach)
+
+scalar DateTime
+scalar JSON
+
+# ─── Types ────────────────────────────────────────────────────
+
+type Organization {
+  id: ID!
+  name: String!
+  slug: String!
+  type: String!
+  npi: String
+  subscriptionTier: String!
+  createdAt: DateTime!
+}
+
+type User {
+  id: ID!
+  email: String!
+  firstName: String!
+  lastName: String!
+  role: String!
+  organization: Organization!
+}
+
+type PriorAuthorization {
+  id: ID!
+  paNumber: String
+  status: String!
+  procedureCodes: [String!]!
+  diagnosisCodes: [String!]!
+  urgency: String!
+  aiConfidenceScore: Float
+  denialRiskScore: Float
+  submissionDate: DateTime
+  decisionDate: DateTime
+  createdAt: DateTime!
+  updatedAt: DateTime!
+}
+
+type Claim {
+  id: ID!
+  claimNumber: String!
+  status: String!
+  totalCharge: Float!
+  paidAmount: Float
+  denialReason: String
+  createdAt: DateTime!
+}
+
+type ClinicalNote {
+  id: ID!
+  patientId: String!
+  noteType: String!
+  specialty: String!
+  status: String!
+  structuredNote: JSON
+  aiConfidenceScore: Float
+  qualityScore: Float
+  ehrSynced: Boolean!
+  createdAt: DateTime!
+  updatedAt: DateTime!
+}
+
+type DashboardMetrics {
+  totalPendingPAs: Int!
+  approvalRate: Float!
+  totalRevenue: Float!
+  notesThisMonth: Int!
+  pendingReviews: Int!
+  averageTurnaround: Float!
+}
+
+type TranscriptSegment {
+  sessionId: ID!
+  speakerLabel: String!
+  text: String!
+  confidence: Float!
+  timestamp: Float!
+}
+
+# ─── Queries ──────────────────────────────────────────────────
+
+type Query {
+  # Auth
+  me: User
+
+  # Prior Authorizations
+  priorAuthorization(id: ID!): PriorAuthorization
+  priorAuthorizations(
+    status: String
+    patientId: String
+    limit: Int
+    offset: Int
+  ): [PriorAuthorization!]!
+
+  # Claims
+  claim(id: ID!): Claim
+  claims(status: String): [Claim!]!
+
+  # Clinical Notes
+  clinicalNote(id: ID!): ClinicalNote
+  clinicalNotes(
+    patientId: String
+    status: String
+  ): [ClinicalNote!]!
+
+  # Analytics
+  dashboardMetrics: DashboardMetrics!
+}
+
+# ─── Mutations ────────────────────────────────────────────────
+
+type Mutation {
+  # Prior Authorization
+  createPriorAuthorization(input: CreatePriorAuthInput!): PriorAuthorization!
+  updatePriorAuthorization(id: ID!, input: UpdatePriorAuthInput!): PriorAuthorization!
+  submitPriorAuthorization(id: ID!): PriorAuthorization!
+  appealPriorAuthorization(id: ID!, reason: String!): PriorAuthorization!
+
+  # Claims
+  createClaim(input: CreateClaimInput!): Claim!
+  submitClaim(id: ID!): Claim!
+
+  # Clinical Notes
+  createClinicalNote(input: CreateNoteInput!): ClinicalNote!
+  approveNote(id: ID!): ClinicalNote!
+  signNote(id: ID!): ClinicalNote!
+  syncNoteToEhr(id: ID!): ClinicalNote!
+}
+
+# ─── Subscriptions ────────────────────────────────────────────
+
+type Subscription {
+  # Live PA status updates
+  priorAuthStatusChanged(id: ID!): PriorAuthorization!
+
+  # Real-time transcription during scribe session
+  transcriptUpdated(sessionId: ID!): TranscriptSegment!
+
+  # Claim processing updates
+  claimStatusChanged(id: ID!): Claim!
+}
+
+# ─── Input Types ──────────────────────────────────────────────
+
+input CreatePriorAuthInput {
+  patientId: String!
+  payerId: String!
+  procedureCodes: [String!]!
+  diagnosisCodes: [String!]!
+  urgency: String
+  clinicalNotes: String
+}
+
+input UpdatePriorAuthInput {
+  status: String
+  notes: String
+  assignedTo: String
+}
+
+input CreateClaimInput {
+  patientId: String!
+  payerId: String!
+  priorAuthId: String
+  lineItems: JSON!
+  totalCharge: Float!
+}
+
+input CreateNoteInput {
+  patientId: String!
+  noteType: String!
+  specialty: String!
+  transcriptRaw: String
+}

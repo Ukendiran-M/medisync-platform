@@ -1,0 +1,114 @@
+---
+# Kubernetes Ingress — routes external traffic to services
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: medisync-ingress
+  namespace: medisync
+  annotations:
+    nginx.ingress.kubernetes.io/rewrite-target: /
+    nginx.ingress.kubernetes.io/ssl-redirect: "true"
+    cert-manager.io/cluster-issuer: "letsencrypt-prod"
+spec:
+  ingressClassName: nginx
+  tls:
+    - hosts:
+        - api.medisyncai.com
+        - app.medisyncai.com
+      secretName: medisync-tls
+  rules:
+    - host: api.medisyncai.com
+      http:
+        paths:
+          - path: /api/auth
+            pathType: Prefix
+            backend:
+              service:
+                name: api-gateway-svc
+                port:
+                  number: 80
+          - path: /api/ai
+            pathType: Prefix
+            backend:
+              service:
+                name: ai-service-svc
+                port:
+                  number: 8000
+          - path: /api/clinica
+            pathType: Prefix
+            backend:
+              service:
+                name: clinica-service-svc
+                port:
+                  number: 3002
+          - path: /api/billing
+            pathType: Prefix
+            backend:
+              service:
+                name: billing-service-svc
+                port:
+                  number: 3003
+          - path: /api
+            pathType: Prefix
+            backend:
+              service:
+                name: medisync-service-svc
+                port:
+                  number: 3001
+    - host: app.medisyncai.com
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: web-app-svc
+                port:
+                  number: 4000
+
+---
+# Kubernetes Secrets (template — replace values before applying)
+apiVersion: v1
+kind: Secret
+metadata:
+  name: medisync-secrets
+  namespace: medisync
+type: Opaque
+stringData:
+  database-url: "postgresql://user:password@rds-host:5432/medisync"
+  redis-url: "redis://:password@redis-host:6379"
+  rabbitmq-url: "amqp://user:password@rabbitmq-host:5672"
+  jwt-secret: "CHANGE_ME_IN_PRODUCTION"
+  anthropic-api-key: "sk-ant-..."
+  openai-api-key: "sk-..."
+  razorpay-key-id: "rzp_live_..."
+  razorpay-key-secret: "YOUR_SECRET"
+  grafana-password: "CHANGE_ME"
+
+---
+# HorizontalPodAutoscaler for API Gateway
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: api-gateway-hpa
+  namespace: medisync
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: api-gateway
+  minReplicas: 2
+  maxReplicas: 10
+  metrics:
+    - type: Resource
+      resource:
+        name: cpu
+        target:
+          type: Utilization
+          averageUtilization: 70
+    - type: Resource
+      resource:
+        name: memory
+        target:
+          type: Utilization
+          averageUtilization: 80

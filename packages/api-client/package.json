@@ -1,0 +1,10 @@
+{
+    "name": "@medisync/api-client",
+    "version": "1.0.0",
+    "description": "Typed API client for all MediSync platform services",
+    "main": "./src/index.ts",
+    "private": true,
+    "devDependencies": {
+        "typescript": "^5.3.0"
+    }
+}

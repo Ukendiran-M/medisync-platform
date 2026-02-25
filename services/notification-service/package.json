@@ -1,0 +1,29 @@
+{
+    "name": "@medisync/notification-service",
+    "version": "0.1.0",
+    "private": true,
+    "scripts": {
+        "dev": "nest start --watch",
+        "build": "nest build",
+        "start": "node dist/main",
+        "test": "jest"
+    },
+    "dependencies": {
+        "@nestjs/common": "^10.3.0",
+        "@nestjs/core": "^10.3.0",
+        "@nestjs/config": "^3.2.0",
+        "@nestjs/microservices": "^10.3.0",
+        "@prisma/client": "^5.10.0",
+        "amqplib": "^0.10.3",
+        "amqp-connection-manager": "^4.1.14",
+        "twilio": "^5.0.0",
+        "resend": "^3.2.0",
+        "rxjs": "^7.8.1",
+        "@medisync/types": "file:./packages/types"
+    },
+    "devDependencies": {
+        "@nestjs/cli": "^10.3.0",
+        "@types/node": "^20.11.0",
+        "typescript": "^5.4.0"
+    }
+}

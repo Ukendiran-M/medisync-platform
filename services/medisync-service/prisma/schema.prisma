@@ -1,0 +1,612 @@
+// This is your Prisma schema file,
+// learn more about it in the docs: https://pris.ly/d/prisma-schema
+
+generator client {
+  provider        = "prisma-client-js"
+  previewFeatures = ["multiSchema", "postgresqlExtensions"]
+}
+
+datasource db {
+  provider   = "postgresql"
+  url        = env("DATABASE_URL")
+  extensions = [uuidOssp(map: "uuid-ossp"), pgTrgm(map: "pg_trgm")]
+}
+
+// ─── Organizations ─────────────────────────────────────────────
+
+model Organization {
+  id     String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  name   String   @db.VarChar(255)
+  slug   String   @unique @db.VarChar(100)
+  type   OrgType @default(HOSPITAL)
+  npi    String?  @unique @db.VarChar(15) // National Provider Identifier (US)
+  taxId  String?  @map("tax_id") @db.VarChar(50) // GSTIN in India, EIN in US
+
+  // Settings & Configuration
+  settings          Json     @default("{}") // Timezone, UI config, Indian specialty defaults
+  
+  // India specific features (stored in settings or JSON for flexibility, but explicitly defining a few core ones)
+  abdmFacilityId String? @unique @map("abdm_facility_id") @db.VarChar(100) // ABDM Health Facility Registry ID
+  rohiniCode     String? @map("rohini_code") @db.VarChar(50) // For cashless claims in India
+
+  subscriptionTier  SubscriptionTier @default(STARTER) @map("subscription_tier")
+  subscriptionStatus SubscriptionStatus @default(ACTIVE) @map("subscription_status")
+  logoUrl           String?  @map("logo_url")
+  primaryColor      String?  @map("primary_color")
+
+  createdAt DateTime  @default(now()) @map("created_at")
+  updatedAt DateTime  @updatedAt @map("updated_at")
+  deletedAt DateTime? @map("deleted_at")
+
+  // Relations
+  users          User[]
+  patients       Patient[]
+  priorAuths     PriorAuthorization[]
+  claims         Claim[]
+  clinicalNotes  ClinicalNote[]
+  subscription   Subscription?
+  auditLogs      AuditLog[]
+
+  @@map("organizations")
+}
+
+// ─── Users ─────────────────────────────────────────────────────
+
+model User {
+  id             String    @id @default(dbgenerated("uuid_generate_v4()")) @db.Uuid
+  organizationId String    @map("organization_id") @db.Uuid
+  email          String    @unique @db.VarChar(255)
+  passwordHash   String?   @map("password_hash")
+  emailVerified  Boolean   @default(false) @map("email_verified")
+
+  firstName String  @map("first_name") @db.VarChar(100)
+  lastName  String  @map("last_name") @db.VarChar(100)
+  phone     String? @db.VarChar(20)
+  avatarUrl String? @map("avatar_url")
+
+  role        UserRole
+  permissions Json     @default("[]")
+  status      UserStatus @default(ACTIVE)
+
+  lastLoginAt DateTime? @map("last_login_at")
+  createdAt   DateTime  @default(now()) @map("created_at")
+  updatedAt   DateTime  @updatedAt @map("updated_at")
+  deletedAt   DateTime? @map("deleted_at")
+
+  // Relations
+  organization      Organization       @relation(fields: [organizationId], references: [id])
+  priorAuthsOrdered PriorAuthorization[] @relation("ProviderPAs")
+  priorAuthsReviewed PriorAuthorization[] @relation("AssignedPAs")
+  billingClaims     Claim[]            @relation("BillingProvider")
+  renderingClaims   Claim[]            @relation("RenderingProvider")
+  notesCreated      ClinicalNote[]     @relation("ProviderNotes")
+  notesReviewed     ClinicalNote[]     @relation("ReviewedNotes")
+  auditLogs         AuditLog[]
+  notifications     Notification[]
+
+  @@index([organizationId])
+  @@index([email])
+  @@index([role])
+  @@map("users")
+}
+
+// ─── Patients ──────────────────────────────────────────────────
+
+model Patient {
+  id             String  @id @default(dbgenerated("uuid_generate_v4()")) @db.Uuid
+  organizationId String  @map("organization_id") @db.Uuid
+
+  // Patient Demographics
+  firstName   String  @map("first_name") @db.VarChar(100)
+  lastName    String  @map("last_name") @db.VarChar(100)
+  dateOfBirth DateTime @map("date_of_birth") @db.Date
+  gender      String? @db.VarChar(20)
+  ssn         String?  @unique @db.VarChar(11) // US SSN
+  
+  // India Specific Identifiers
+  abhaId            String? @unique @map("abha_id") @db.VarChar(50) // Ayushman Bharat Health Account
+  abhaAddress       String? @unique @map("abha_address") @db.VarChar(100) // e.g. name@abdm
+  aadhaarNumber     String? @unique @map("aadhaar_number") @db.VarChar(20) // Encrypted in prod
+  pmjayBeneficiaryId String? @map("pmjay_beneficiary_id") @db.VarChar(50) // PMJAY ID
+
+  // Contact Information
+  email  String? @db.VarChar(255)
+  phone  String? @db.VarChar(20) // +91XXXXXXXXXX
+  address Json?    // street, city, state, zipCode/pinCode, country?
+
+  primaryInsurance   Json? @map("primary_insurance")
+  secondaryInsurance Json? @map("secondary_insurance")
+
+  mrn        String? @db.VarChar(100)
+  externalId String? @map("external_id") @db.VarChar(100)
+
+  createdAt DateTime  @default(now()) @map("created_at")
+  updatedAt DateTime  @updatedAt @map("updated_at")
+  deletedAt DateTime? @map("deleted_at")
+
+  // Relations
+  organization  Organization       @relation(fields: [organizationId], references: [id])
+  priorAuths    PriorAuthorization[]
+  claims        Claim[]
+  clinicalNotes ClinicalNote[]
+
+  @@index([organizationId])
+  @@index([lastName, firstName])
+  @@index([dateOfBirth])
+  @@index([mrn])
+  @@map("patients")
+}
+
+// ─── Payers ────────────────────────────────────────────────────
+
+model Payer {
+  id      String    @id @default(dbgenerated("uuid_generate_v4()")) @db.Uuid
+  name    String    @db.VarChar(255)
+  payerId String    @unique @map("payer_id") @db.VarChar(100)
+  type    PayerType
+
+  phone     String? @db.VarChar(20)
+  website   String?
+  portalUrl String? @map("portal_url")
+
+  apiEnabled       Boolean @default(false) @map("api_enabled")
+  apiCredentials   Json?   @map("api_credentials")
+  paRequirements   Json?   @map("pa_requirements")
+  turnaroundDays   Int?    @map("turnaround_time_days")
+
+  active    Boolean  @default(true)
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  // Relations
+  priorAuths PriorAuthorization[]
+  claims     Claim[]
+  payerRules PayerRule[]
+
+  @@index([name])
+  @@index([type])
+  @@map("payers")
+}
+
+model PayerRule {
+  id      String @id @default(dbgenerated("uuid_generate_v4()")) @db.Uuid
+  payerId String @map("payer_id") @db.Uuid
+
+  procedureCode  String  @map("procedure_code") @db.VarChar(20)
+  diagnosisCodes String[] @map("diagnosis_codes")
+
+  requiresPA      Boolean  @default(false) @map("requires_pa")
+  requiredDocs    String[] @map("required_documents")
+  turnaroundDays  Int?     @map("turnaround_time_days")
+  rules           Json?
+
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  payer Payer @relation(fields: [payerId], references: [id])
+
+  @@index([payerId])
+  @@index([procedureCode])
+  @@map("payer_rules")
+}
+
+// ─── Prior Authorizations ──────────────────────────────────────
+
+model PriorAuthorization {
+  id             String  @id @default(dbgenerated("uuid_generate_v4()")) @db.Uuid
+  organizationId String  @map("organization_id") @db.Uuid
+  patientId      String  @map("patient_id") @db.Uuid
+  providerId     String  @map("provider_id") @db.Uuid
+  payerId        String  @map("payer_id") @db.Uuid
+
+  paNumber       String? @unique @map("pa_number") @db.VarChar(100)
+  procedureCodes String[] @map("procedure_codes")
+  diagnosisCodes String[] @map("diagnosis_codes")
+  serviceDate    DateTime? @map("service_date") @db.Date
+  serviceDateEnd DateTime? @map("service_date_end") @db.Date
+  urgency        PAUrgency @default(ROUTINE)
+  status         PAStatus  @default(DRAFT)
+
+  submissionDate DateTime? @map("submission_date")
+  decisionDate   DateTime? @map("decision_date")
+  expirationDate DateTime? @map("expiration_date") @db.Date
+  approvalNumber String?   @map("approval_number") @db.VarChar(100)
+  denialReason   String?   @map("denial_reason")
+  denialCode     String?   @map("denial_code") @db.VarChar(50)
+
+  clinicalNotesUrl    String?  @map("clinical_notes_url")
+  supportingDocsUrls  String[] @map("supporting_docs_urls")
+
+  aiConfidenceScore Decimal? @map("ai_confidence_score") @db.Decimal(5, 2)
+  denialRiskScore   Decimal? @map("denial_risk_score") @db.Decimal(5, 2)
+  extractedData     Json?    @map("extracted_data")
+
+  assignedTo String? @map("assigned_to") @db.Uuid
+  notes      String?
+
+  createdAt DateTime  @default(now()) @map("created_at")
+  updatedAt DateTime  @updatedAt @map("updated_at")
+  deletedAt DateTime? @map("deleted_at")
+
+  // Relations
+  organization Organization @relation(fields: [organizationId], references: [id])
+  patient      Patient      @relation(fields: [patientId], references: [id])
+  provider     User         @relation("ProviderPAs", fields: [providerId], references: [id])
+  assignee     User?        @relation("AssignedPAs", fields: [assignedTo], references: [id])
+  payer        Payer        @relation(fields: [payerId], references: [id])
+  timeline     PATimeline[]
+  claims       Claim[]
+
+  @@index([organizationId])
+  @@index([patientId])
+  @@index([status])
+  @@index([submissionDate])
+  @@index([payerId])
+  @@map("prior_authorizations")
+}
+
+model PATimeline {
+  id    String @id @default(dbgenerated("uuid_generate_v4()")) @db.Uuid
+  paId  String @map("pa_id") @db.Uuid
+
+  eventType   String @map("event_type") @db.VarChar(100)
+  description String
+  actor       String? @db.VarChar(255)
+  metadata    Json?
+
+  createdAt DateTime @default(now()) @map("created_at")
+
+  priorAuth PriorAuthorization @relation(fields: [paId], references: [id])
+
+  @@index([paId])
+  @@map("pa_timeline")
+}
+
+// ─── Claims ────────────────────────────────────────────────────
+
+model Claim {
+  id                  String      @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  organizationId      String      @map("organization_id") @db.Uuid
+  patientId           String      @map("patient_id") @db.Uuid
+  priorAuthId         String?     @map("prior_auth_id") @db.Uuid
+  payerId             String      @map("payer_id") @db.Uuid
+
+  claimNumber         String      @unique @map("claim_number") @db.VarChar(50)
+  claimType           ClaimType
+  billingProviderId   String      @map("billing_provider_id") @db.Uuid
+  renderingProviderId String      @map("rendering_provider_id") @db.Uuid
+
+  // Financials (stored in Paige/Cents to avoid floating point issues, e.g. INR is stored in Paise)
+  totalCharge         Int @map("total_charge")
+  allowedAmount       Decimal? @map("allowed_amount") @db.Decimal(10, 2)
+  paidAmount          Int? @map("paid_amount")
+  patientResponsibility Int? @map("patient_responsibility")
+  adjustmentAmount    Decimal? @map("adjustment_amount") @db.Decimal(10, 2)
+
+  status           ClaimStatus @default(DRAFT)
+  payerClaimNumber String?     @map("payer_claim_number") @db.VarChar(100)
+
+  submissionDate DateTime? @map("submission_date")
+  paymentDate    DateTime? @map("payment_date")
+  checkNumber    String?   @map("check_number") @db.VarChar(50)
+  eraNumber      String?   @map("era_number") @db.VarChar(50)
+
+  lineItems    Json
+  // Validation & Denial details
+  scrubErrors  Json? @map("scrub_errors") // AI identified errors before submission
+  aiSuggestions Json? @map("ai_suggestions")
+
+  denialReason  String?  @map("denial_reason") @db.Text
+  denialCode    String?  @map("denial_code") @db.VarChar(20)
+  appealStatus  String?  @map("appeal_status") @db.VarChar(50)
+  appealDate    DateTime? @map("appeal_date")
+
+  // India Specific Claim Fields
+  isCashless          Boolean     @default(false) @map("is_cashless")
+  rohiniCode          String?     @map("rohini_code") @db.VarChar(50)
+  tpaReferenceNumber  String?     @map("tpa_reference_number") @db.VarChar(100)
+  admissionDate       DateTime?   @map("admission_date")
+  dischargeDate       DateTime?   @map("discharge_date")
+  wardType            String?     @map("ward_type") @db.VarChar(50) // General, Semi-Private, Private, ICU
+
+  createdAt DateTime  @default(now()) @map("created_at")
+  updatedAt DateTime  @updatedAt @map("updated_at")
+  deletedAt DateTime? @map("deleted_at")
+
+  // Relations
+  organization      Organization       @relation(fields: [organizationId], references: [id])
+  patient           Patient            @relation(fields: [patientId], references: [id])
+  priorAuth         PriorAuthorization? @relation(fields: [priorAuthId], references: [id])
+  payer             Payer              @relation(fields: [payerId], references: [id])
+  billingProvider   User               @relation("BillingProvider", fields: [billingProviderId], references: [id])
+  renderingProvider User               @relation("RenderingProvider", fields: [renderingProviderId], references: [id])
+
+  @@index([organizationId])
+  @@index([patientId])
+  @@index([status])
+  @@index([submissionDate])
+  @@map("claims")
+}
+
+// ─── Clinical Notes ────────────────────────────────────────────
+
+model ClinicalNote {
+  id             String  @id @default(dbgenerated("uuid_generate_v4()")) @db.Uuid
+  organizationId String  @map("organization_id") @db.Uuid
+  patientId      String  @map("patient_id") @db.Uuid
+  providerId     String  @map("provider_id") @db.Uuid
+  sessionId      String? @map("session_id") @db.Uuid
+
+  noteType      NoteType
+  specialty     Specialty
+  encounterDate DateTime @map("encounter_date")
+
+  transcript     Json?
+  structuredNote Json    @map("structured_note")
+  rawText        String? @map("raw_text")
+
+  status     NoteStatus @default(DRAFT)
+  reviewedBy String?    @map("reviewed_by") @db.Uuid
+  reviewedAt DateTime?  @map("reviewed_at")
+  signedAt   DateTime?  @map("signed_at")
+
+  aiConfidenceScore Decimal? @map("ai_confidence_score") @db.Decimal(5, 2)
+  qualityScore      Decimal? @map("quality_score") @db.Decimal(5, 2)
+  qualityIssues     Json?    @map("quality_issues")
+  suggestedCodes    Json?    @map("suggested_codes")
+  clinicalEntities  Json?    @map("clinical_entities")
+
+  ehrSystem   String?   @map("ehr_system") @db.VarChar(50)
+  ehrNoteId   String?   @map("ehr_note_id") @db.VarChar(100)
+  syncedToEhr Boolean   @default(false) @map("synced_to_ehr")
+  syncedAt    DateTime? @map("synced_at")
+
+  durationMinutes Int? @map("duration_minutes")
+  wordCount       Int? @map("word_count")
+
+  createdAt DateTime  @default(now()) @map("created_at")
+  updatedAt DateTime  @updatedAt @map("updated_at")
+  deletedAt DateTime? @map("deleted_at")
+
+  // Relations
+  organization Organization @relation(fields: [organizationId], references: [id])
+  patient      Patient      @relation(fields: [patientId], references: [id])
+  provider     User         @relation("ProviderNotes", fields: [providerId], references: [id])
+  reviewer     User?        @relation("ReviewedNotes", fields: [reviewedBy], references: [id])
+
+  @@index([organizationId])
+  @@index([patientId])
+  @@index([providerId])
+  @@index([encounterDate])
+  @@index([status])
+  @@map("clinical_notes")
+}
+
+// ─── Subscriptions ─────────────────────────────────────────────
+
+model Subscription {
+  id             String @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  organizationId String @unique @map("organization_id") @db.Uuid
+
+  tier   SubscriptionTier @default(STARTER)
+  status SubscriptionStatus @default(TRIALING)
+
+  // Stripe / Razorpay Integration
+  stripeCustomerId     String? @unique @map("stripe_customer_id") @db.VarChar(100)
+  stripeSubscriptionId String? @unique @map("stripe_subscription_id") @db.VarChar(100)
+  razorpayCustomerId   String? @unique @map("razorpay_customer_id") @db.VarChar(100) // Razorpay for India
+  razorpaySubscriptionId String? @unique @map("razorpay_subscription_id") @db.VarChar(100)
+  
+  // Limits tracking
+  maxProviders      Int @map("max_providers")
+  maxPAsPerMonth    Int @map("max_pas_per_month")
+  maxNotesPerMonth  Int @map("max_notes_per_month")
+
+  currentProviders       Int @default(0) @map("current_providers")
+  currentPAsThisMonth    Int @default(0) @map("current_pas_this_month")
+  currentNotesThisMonth  Int @default(0) @map("current_notes_this_month")
+
+  trialEndsAt          DateTime? @map("trial_ends_at")
+  currentPeriodStart   DateTime? @map("current_period_start")
+  currentPeriodEnd     DateTime? @map("current_period_end")
+  canceledAt           DateTime? @map("canceled_at")
+
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  organization Organization @relation(fields: [organizationId], references: [id])
+
+  @@map("subscriptions")
+}
+
+// ─── Audit Logs ────────────────────────────────────────────────
+
+model AuditLog {
+  id             String @id @default(dbgenerated("uuid_generate_v4()")) @db.Uuid
+  organizationId String @map("organization_id") @db.Uuid
+  userId         String? @map("user_id") @db.Uuid
+
+  eventType    String  @map("event_type") @db.VarChar(100)
+  resourceType String? @map("resource_type") @db.VarChar(50)
+  resourceId   String? @map("resource_id") @db.Uuid
+  action       String  @db.VarChar(50)
+  changes      Json?
+  ipAddress    String? @map("ip_address")
+  userAgent    String? @map("user_agent")
+
+  createdAt DateTime @default(now()) @map("created_at")
+
+  organization Organization @relation(fields: [organizationId], references: [id])
+  user         User?        @relation(fields: [userId], references: [id])
+
+  @@index([organizationId])
+  @@index([userId])
+  @@index([eventType])
+  @@index([createdAt])
+  @@map("audit_logs")
+}
+
+// ─── Notifications ─────────────────────────────────────────────
+
+model Notification {
+  id             String @id @default(dbgenerated("uuid_generate_v4()")) @db.Uuid
+  userId         String @map("user_id") @db.Uuid
+  organizationId String @map("organization_id") @db.Uuid
+
+  type    NotificationType
+  title   String           @db.VarChar(255)
+  message String
+  data    Json?
+
+  read   Boolean   @default(false)
+  readAt DateTime? @map("read_at")
+
+  createdAt DateTime @default(now()) @map("created_at")
+
+  user User @relation(fields: [userId], references: [id])
+
+  @@index([userId])
+  @@index([organizationId])
+  @@index([read])
+  @@index([createdAt])
+  @@map("notifications")
+}
+
+// ─── Enums follow below ─────────────────────────────────────────
+
+// ─── Enums ─────────────────────────────────────────────────────
+
+enum OrgType {
+  CLINIC
+  HOSPITAL
+  BILLING_COMPANY
+  HEALTH_SYSTEM
+}
+
+enum SubscriptionTier {
+  STARTER
+  PROFESSIONAL
+  ENTERPRISE
+}
+
+enum SubscriptionStatus {
+  ACTIVE
+  PAST_DUE
+  CANCELED
+  TRIALING
+  PAUSED
+}
+
+enum UserRole {
+  SUPER_ADMIN
+  ORG_ADMIN
+  PROVIDER
+  BILLING_STAFF
+  STAFF
+  READ_ONLY
+}
+
+enum UserStatus {
+  ACTIVE
+  INACTIVE
+  SUSPENDED
+}
+
+enum PayerType {
+  COMMERCIAL
+  MEDICARE
+  MEDICAID
+  TRICARE
+  WORKERS_COMP
+  SELF_PAY
+}
+
+enum PAUrgency {
+  ROUTINE
+  URGENT
+  EMERGENCY
+}
+
+enum PAStatus {
+  DRAFT
+  PENDING_REVIEW
+  SUBMITTED
+  PENDING_DECISION
+  APPROVED
+  DENIED
+  APPEALED
+  EXPIRED
+  CANCELLED
+}
+
+enum ClaimType {
+  PROFESSIONAL
+  INSTITUTIONAL
+}
+
+enum ClaimStatus {
+  DRAFT
+  SCRUBBING
+  READY
+  SUBMITTED
+  ACCEPTED
+  REJECTED
+  PENDING_PAYMENT
+  PAID
+  DENIED
+  APPEALED
+  WRITTEN_OFF
+}
+
+enum NoteType {
+  SOAP
+  H_AND_P
+  PROGRESS
+  DISCHARGE
+  CONSULT
+  PROCEDURE
+  THERAPY
+}
+
+enum NoteStatus {
+  RECORDING
+  PROCESSING
+  DRAFT
+  PENDING_REVIEW
+  APPROVED
+  SIGNED
+  AMENDED
+}
+
+enum Specialty {
+  PRIMARY_CARE
+  INTERNAL_MEDICINE
+  CARDIOLOGY
+  ONCOLOGY
+  MENTAL_HEALTH
+  ORTHOPEDICS
+  NEUROLOGY
+  GASTROENTEROLOGY
+  DERMATOLOGY
+  ENDOCRINOLOGY
+  PULMONOLOGY
+  NEPHROLOGY
+  RHEUMATOLOGY
+  SURGERY
+  EMERGENCY_MEDICINE
+  PEDIATRICS
+  OBSTETRICS
+  UROLOGY
+  OPHTHALMOLOGY
+  ENT
+}
+
+enum NotificationType {
+  PA_APPROVED
+  PA_DENIED
+  PA_PENDING
+  CLAIM_PAID
+  CLAIM_DENIED
+  NOTE_READY
+  NOTE_PENDING_REVIEW
+  SYSTEM_ALERT
+}
